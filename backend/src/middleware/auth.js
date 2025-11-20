@@ -1,354 +1,163 @@
-import jwt from 'jsonwebtoken';
-import bcrypt from 'bcryptjs';
+// middlewares/twoFAMiddleware.js
+import nodemailer from 'nodemailer';
+import crypto from 'crypto';
 
-// Chave secreta para JWT (em produção, usar variável de ambiente)
-const JWT_SECRET = process.env.JWT_SECRET || 'bytewave_super_secret_key_2024';
+// Armazenamento temporário de códigos 2FA (em produção, use Redis)
+const twoFACodes = new Map();
 
-/**
- * Middleware de autenticação JWT
- * Verifica se o token é válido e adiciona o usuário à requisição
- */
-export const authenticateToken = (req, res, next) => {
-    try {
-        const authHeader = req.headers['authorization'];
-        const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
-
-        console.log('🔐 Verificando autenticação...');
-        
-        if (!token) {
-            console.log('❌ Token não fornecido');
-            return res.status(401).json({
-                success: false,
-                error: 'Token de acesso necessário'
-            });
+// Configuração do Nodemailer
+const createEmailTransporter = () => {
+    return nodemailer.createTransporter({
+        service: 'gmail',
+        auth: {
+            user: process.env.SMTP_USER || 'seu.email@gmail.com',
+            pass: process.env.SMTP_PASS || 'sua_senha_de_app'
         }
-
-        // Verificar token
-        jwt.verify(token, JWT_SECRET, (err, decoded) => {
-            if (err) {
-                console.log('❌ Token inválido:', err.message);
-                
-                let errorMessage = 'Token inválido';
-                if (err.name === 'TokenExpiredError') {
-                    errorMessage = 'Token expirado';
-                } else if (err.name === 'JsonWebTokenError') {
-                    errorMessage = 'Token malformado';
-                }
-
-                return res.status(403).json({
-                    success: false,
-                    error: errorMessage
-                });
-            }
-
-            // Token válido - adicionar usuário à requisição
-            req.user = decoded;
-            console.log(`✅ Usuário autenticado: ${decoded.nome} (${decoded.tipo})`);
-            
-            next();
-        });
-
-    } catch (error) {
-        console.error('💥 Erro no middleware de autenticação:', error);
-        return res.status(500).json({
-            success: false,
-            error: 'Erro interno na autenticação'
-        });
-    }
-};
-
-/**
- * Middleware para verificar permissões de professor/admin
- */
-export const requireProfessor = (req, res, next) => {
-    try {
-        if (!req.user) {
-            return res.status(401).json({
-                success: false,
-                error: 'Usuário não autenticado'
-            });
-        }
-
-        if (req.user.tipo !== 'professor' && req.user.tipo !== 'admin') {
-            console.log(`❌ Acesso negado: ${req.user.nome} tentou acessar recurso de professor`);
-            return res.status(403).json({
-                success: false,
-                error: 'Acesso permitido apenas para professores'
-            });
-        }
-
-        console.log(`✅ Acesso de professor permitido para: ${req.user.nome}`);
-        next();
-
-    } catch (error) {
-        console.error('💥 Erro na verificação de professor:', error);
-        return res.status(500).json({
-            success: false,
-            error: 'Erro interno na verificação de permissões'
-        });
-    }
-};
-
-/**
- * Middleware para verificar permissões de aluno
- */
-export const requireAluno = (req, res, next) => {
-    try {
-        if (!req.user) {
-            return res.status(401).json({
-                success: false,
-                error: 'Usuário não autenticado'
-            });
-        }
-
-        if (req.user.tipo !== 'aluno') {
-            console.log(`❌ Acesso negado: ${req.user.nome} tentou acessar recurso de aluno`);
-            return res.status(403).json({
-                success: false,
-                error: 'Acesso permitido apenas para alunos'
-            });
-        }
-
-        console.log(`✅ Acesso de aluno permitido para: ${req.user.nome}`);
-        next();
-
-    } catch (error) {
-        console.error('💥 Erro na verificação de aluno:', error);
-        return res.status(500).json({
-            success: false,
-            error: 'Erro interno na verificação de permissões'
-        });
-    }
-};
-
-/**
- * Middleware para verificar permissões de admin
- */
-export const requireAdmin = (req, res, next) => {
-    try {
-        if (!req.user) {
-            return res.status(401).json({
-                success: false,
-                error: 'Usuário não autenticado'
-            });
-        }
-
-        if (req.user.tipo !== 'admin') {
-            console.log(`❌ Acesso negado: ${req.user.nome} tentou acessar recurso de admin`);
-            return res.status(403).json({
-                success: false,
-                error: 'Acesso permitido apenas para administradores'
-            });
-        }
-
-        console.log(`✅ Acesso de admin permitido para: ${req.user.nome}`);
-        next();
-
-    } catch (error) {
-        console.error('💥 Erro na verificação de admin:', error);
-        return res.status(500).json({
-            success: false,
-            error: 'Erro interno na verificação de permissões'
-        });
-    }
-};
-
-/**
- * Middleware para verificar se o usuário é o proprietário do recurso ou admin
- */
-export const requireOwnershipOrAdmin = (resourceKey = 'id_usuario') => {
-    return (req, res, next) => {
-        try {
-            if (!req.user) {
-                return res.status(401).json({
-                    success: false,
-                    error: 'Usuário não autenticado'
-                });
-            }
-
-            // Admin tem acesso total
-            if (req.user.tipo === 'admin') {
-                return next();
-            }
-
-            // Verificar se o usuário é o proprietário do recurso
-            const resourceUserId = req.params[resourceKey] || req.body[resourceKey];
-            
-            if (!resourceUserId) {
-                return res.status(400).json({
-                    success: false,
-                    error: 'ID do recurso não especificado'
-                });
-            }
-
-            if (parseInt(resourceUserId) !== req.user.id) {
-                console.log(`❌ Acesso negado: ${req.user.nome} tentou acessar recurso de outro usuário`);
-                return res.status(403).json({
-                    success: false,
-                    error: 'Acesso permitido apenas ao proprietário do recurso'
-                });
-            }
-
-            console.log(`✅ Acesso de proprietário permitido para: ${req.user.nome}`);
-            next();
-
-        } catch (error) {
-            console.error('💥 Erro na verificação de propriedade:', error);
-            return res.status(500).json({
-                success: false,
-                error: 'Erro interno na verificação de propriedade'
-            });
-        }
-    };
-};
-
-/**
- * Gerador de token JWT
- */
-export const generateToken = (user) => {
-    const payload = {
-        id: user.id,
-        email: user.email,
-        nome: user.nome,
-        tipo: user.tipo,
-        ativo: user.ativo
-    };
-
-    return jwt.sign(payload, JWT_SECRET, {
-        expiresIn: process.env.JWT_EXPIRES_IN || '24h',
-        issuer: 'bytewave-api',
-        subject: user.id.toString()
     });
 };
 
 /**
- * Validador de token (para uso em outras partes do sistema)
+ * Gerar código 2FA de 6 dígitos
  */
-export const validateToken = (token) => {
+export const generate2FACode = () => {
+    return crypto.randomInt(100000, 999999).toString();
+};
+
+/**
+ * Enviar código 2FA por email (REAL)
+ */
+export const send2FAEmail = async (email, code, userName) => {
     try {
-        return jwt.verify(token, JWT_SECRET);
+        const transporter = createEmailTransporter();
+        
+        const mailOptions = {
+            from: process.env.SMTP_FROM || '"ByteWave Educação" <noreply@bytewave.com>',
+            to: email,
+            subject: '🔐 Código de Verificação - ByteWave',
+            html: `
+                <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+                    <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; text-align: center; color: white;">
+                        <h1>🔐 ByteWave Educação</h1>
+                        <h2>Verificação em Duas Etapas</h2>
+                    </div>
+                    
+                    <div style="padding: 30px; background: #f8f9fa;">
+                        <p>Olá <strong>${userName}</strong>,</p>
+                        
+                        <p>Use o código abaixo para completar seu login no sistema ByteWave:</p>
+                        
+                        <div style="font-size: 32px; font-weight: bold; text-align: center; color: #2563eb; 
+                                  margin: 30px 0; padding: 20px; background: white; border-radius: 10px; 
+                                  border: 2px dashed #2563eb; letter-spacing: 8px;">
+                            ${code}
+                        </div>
+                        
+                        <div style="background: #fff3cd; padding: 15px; border-radius: 5px; margin: 20px 0;">
+                            <strong>⚠️ Importante:</strong>
+                            <ul style="margin: 10px 0;">
+                                <li>Este código expira em 5 minutos</li>
+                                <li>Não compartilhe este código com ninguém</li>
+                                <li>Caso não tenha solicitado este código, ignore este email</li>
+                            </ul>
+                        </div>
+                    </div>
+                    
+                    <div style="padding: 20px; text-align: center; color: #6b7280; font-size: 14px; border-top: 1px solid #e5e7eb;">
+                        <p>Atenciosamente,<br><strong>Equipe ByteWave Educação</strong></p>
+                    </div>
+                </div>
+            `
+        };
+
+        await transporter.sendMail(mailOptions);
+        console.log(`✅ Email 2FA enviado para: ${email}`);
+        return { success: true };
+        
     } catch (error) {
-        throw new Error(`Token inválido: ${error.message}`);
+        console.error('❌ Erro ao enviar email 2FA:', error);
+        throw new Error('Falha ao enviar código de verificação');
     }
 };
 
 /**
- * Decodificar token sem validar (apenas para informações)
+ * Iniciar processo 2FA para um usuário
  */
-export const decodeToken = (token) => {
-    return jwt.decode(token);
+export const initiate2FA = async (user) => {
+    const code = generate2FACode();
+    const expiresAt = Date.now() + (5 * 60 * 1000); // 5 minutos
+    
+    // Armazenar código temporariamente
+    twoFACodes.set(user.email, {
+        code: code,
+        expiresAt: expiresAt,
+        attempts: 0,
+        user: user
+    });
+    
+    // Enviar email REAL
+    await send2FAEmail(user.email, code, user.nome);
+    
+    return { success: true, message: 'Código de verificação enviado' };
 };
 
 /**
- * Middleware para log de requisições autenticadas
+ * Verificar código 2FA
  */
-export const logAuthenticatedRequest = (req, res, next) => {
-    if (req.user) {
-        console.log(`📝 [${new Date().toISOString()}] ${req.user.nome} (${req.user.tipo}) - ${req.method} ${req.originalUrl}`);
+export const verify2FACode = (email, code) => {
+    const twoFAData = twoFACodes.get(email);
+    
+    if (!twoFAData) {
+        return { success: false, error: 'Código não encontrado ou expirado' };
     }
-    next();
+    
+    // Verificar expiração
+    if (Date.now() > twoFAData.expiresAt) {
+        twoFACodes.delete(email);
+        return { success: false, error: 'Código expirado' };
+    }
+    
+    // Verificar tentativas
+    if (twoFAData.attempts >= 3) {
+        twoFACodes.delete(email);
+        return { success: false, error: 'Número máximo de tentativas excedido' };
+    }
+    
+    // Verificar código
+    if (code !== twoFAData.code) {
+        twoFAData.attempts++;
+        twoFACodes.set(email, twoFAData);
+        
+        const attemptsLeft = 3 - twoFAData.attempts;
+        return { 
+            success: false, 
+            error: `Código inválido. ${attemptsLeft} tentativa(s) restante(s).` 
+        };
+    }
+    
+    // Código correto - limpar e retornar sucesso
+    twoFACodes.delete(email);
+    return { success: true, user: twoFAData.user };
 };
 
 /**
- * Middleware para verificar se o usuário está ativo
+ * Limpar códigos expirados
  */
-export const requireActiveUser = (req, res, next) => {
-    try {
-        if (!req.user) {
-            return res.status(401).json({
-                success: false,
-                error: 'Usuário não autenticado'
-            });
+export const cleanupExpiredCodes = () => {
+    const now = Date.now();
+    for (const [email, data] of twoFACodes.entries()) {
+        if (now > data.expiresAt) {
+            twoFACodes.delete(email);
         }
-
-        if (req.user.ativo === false) {
-            console.log(`❌ Usuário inativo tentou acesso: ${req.user.nome}`);
-            return res.status(403).json({
-                success: false,
-                error: 'Sua conta está desativada. Entre em contato com o administrador.'
-            });
-        }
-
-        next();
-
-    } catch (error) {
-        console.error('💥 Erro na verificação de usuário ativo:', error);
-        return res.status(500).json({
-            success: false,
-            error: 'Erro interno na verificação de conta'
-        });
     }
 };
 
-/**
- * Utilitário para hash de senha
- */
-export const hashPassword = async (password) => {
-    const saltRounds = 10;
-    return await bcrypt.hash(password, saltRounds);
-};
-
-/**
- * Utilitário para comparar senha
- */
-export const comparePassword = async (password, hashedPassword) => {
-    return await bcrypt.compare(password, hashedPassword);
-};
-
-/**
- * Middleware combinado para autenticação + verificação de tipo de usuário
- */
-export const requireAuthAndType = (allowedTypes = []) => {
-    return [
-        authenticateToken,
-        requireActiveUser,
-        (req, res, next) => {
-            if (!allowedTypes.includes(req.user.tipo)) {
-                const allowedTypesStr = allowedTypes.join(', ');
-                console.log(`❌ Tipo de usuário não permitido: ${req.user.tipo}. Permitidos: ${allowedTypesStr}`);
-                
-                return res.status(403).json({
-                    success: false,
-                    error: `Acesso permitido apenas para: ${allowedTypesStr}`
-                });
-            }
-            next();
-        }
-    ];
-};
-
-/**
- * Middleware para rotas públicas com log opcional
- */
-export const optionalAuth = (req, res, next) => {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.split(' ')[1];
-
-    if (token) {
-        jwt.verify(token, JWT_SECRET, (err, decoded) => {
-            if (!err) {
-                req.user = decoded;
-                console.log(`🔓 Autenticação opcional - Usuário identificado: ${decoded.nome}`);
-            }
-        });
-    }
-
-    next();
-};
+// Limpar códigos expirados a cada 10 minutos
+setInterval(cleanupExpiredCodes, 10 * 60 * 1000);
 
 export default {
-    authenticateToken,
-    requireProfessor,
-    requireAluno,
-    requireAdmin,
-    requireOwnershipOrAdmin,
-    generateToken,
-    validateToken,
-    decodeToken,
-    logAuthenticatedRequest,
-    requireActiveUser,
-    hashPassword,
-    comparePassword,
-    requireAuthAndType,
-    optionalAuth
+    generate2FACode,
+    send2FAEmail,
+    initiate2FA,
+    verify2FACode,
+    cleanupExpiredCodes
 };
